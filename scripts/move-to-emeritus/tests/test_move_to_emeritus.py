@@ -336,7 +336,7 @@ class SecurityInsightsTest(unittest.TestCase):
         # we never mutate an unrelated file sitting there.
         fetch_repo_file.return_value = ("# just a readme\n", "sha", ".github/security-insights.yml")
 
-        self.assertIsNone(emeritus._fetch_security_insights("example"))
+        self.assertEqual((None, None), emeritus._fetch_security_insights("example"))
 
     @mock.patch.object(emeritus, "fetch_repo_file")
     def test_fetch_requires_schema_version_2(self, fetch_repo_file):
@@ -350,7 +350,10 @@ class SecurityInsightsTest(unittest.TestCase):
         )
         fetch_repo_file.return_value = (v1_doc, "sha", ".github/security-insights.yml")
 
-        self.assertIsNone(emeritus._fetch_security_insights("example"))
+        self.assertEqual(
+            (None, ".github/security-insights.yml"),
+            emeritus._fetch_security_insights("example"),
+        )
 
     @mock.patch.object(emeritus, "fetch_repo_file")
     def test_fetch_returns_v2_file(self, fetch_repo_file):
@@ -358,8 +361,9 @@ class SecurityInsightsTest(unittest.TestCase):
             self.SI_V2, "sha", ".github/security-insights.yml",
         )
 
-        result = emeritus._fetch_security_insights("example")
+        result, unsupported = emeritus._fetch_security_insights("example")
         self.assertIsNotNone(result)
+        self.assertIsNone(unsupported)
         content, sha, path = result
         self.assertEqual(sha, "sha")
         self.assertEqual(path, ".github/security-insights.yml")
@@ -375,7 +379,9 @@ class SecurityInsightsTest(unittest.TestCase):
                 fetch_repo_file.reset_mock()
                 fetch_repo_file.side_effect = [github_file, root_file]
 
-                self.assertEqual(root_file, emeritus._fetch_security_insights("example"))
+                self.assertEqual(
+                    (root_file, None), emeritus._fetch_security_insights("example")
+                )
                 self.assertEqual(
                     [
                         mock.call("example", ".github/security-insights.yml"),
@@ -391,7 +397,10 @@ class SecurityInsightsTest(unittest.TestCase):
             ('header:\n  schema-version: "1.0.0"\n', "sha", "SECURITY-INSIGHTS.yml"),
         ]
 
-        self.assertIsNone(emeritus._fetch_security_insights("example"))
+        self.assertEqual(
+            (None, "SECURITY-INSIGHTS.yml"),
+            emeritus._fetch_security_insights("example"),
+        )
 
     def test_v2_leaves_standalone_mapping_contact_intact(self):
         """A `social:` field in a non-list mapping (e.g. vulnerability-reporting
@@ -866,6 +875,7 @@ class CreateEmeritusPrsSecurityInsightsTest(unittest.TestCase):
 
     def _run_with_mocks(
         self, readme_tuple, security_tuple=None, existing_issue=False,
+        unsupported_path=None,
     ):
         """Run create_emeritus_prs with fully mocked GitHub I/O.
 
@@ -909,7 +919,7 @@ class CreateEmeritusPrsSecurityInsightsTest(unittest.TestCase):
             return response
 
         def fake_fetch_security_insights(repo):
-            return security_tuple
+            return security_tuple, unsupported_path
 
         with mock.patch.object(emeritus, "_get_fork_owner", return_value="bot"), \
              mock.patch.object(emeritus, "_get_default_branch_sha", return_value=("abc", "main")), \
@@ -983,6 +993,35 @@ class CreateEmeritusPrsSecurityInsightsTest(unittest.TestCase):
         self.assertEqual("POST", result["followup_method"])
         self.assertIn("@alice", result["followup_body"])
         self.assertNotIn("security-insights", result["followup_body"])
+
+    def test_warns_when_security_insights_schema_is_unsupported(self):
+        """A roster the script can read but not edit, such as the schema 1.0.0
+        `SECURITY-INSIGHTS.yml` on opentelemetry-go, keeps listing the members
+        being moved. Both the PR and the follow-up issue should say so.
+        """
+        for readme, body_key in (
+            (self.README_WITH_ALICE_ACTIVE, "pr_body"),
+            (self.README_ALREADY_EMERITUS, "followup_body"),
+        ):
+            with self.subTest(body_key=body_key):
+                result = self._run_with_mocks(
+                    readme_tuple=(readme, "sha", "README.md"),
+                    security_tuple=None,
+                    unsupported_path="SECURITY-INSIGHTS.yml",
+                )
+
+                body = result[body_key]
+                self.assertIsNotNone(body)
+                self.assertIn(
+                    "> [!WARNING]\n> `SECURITY-INSIGHTS.yml` declares a "
+                    "schema-version this automation does not edit",
+                    body,
+                )
+                # The unreadable roster is reported, never committed to.
+                self.assertNotIn(
+                    "SECURITY-INSIGHTS.yml",
+                    [path for path, _, _ in result["update_file"]],
+                )
 
     def test_pr_body_warns_when_contact_entries_lack_social(self):
         """A file whose contact entries have `name:` but no `social:` URLs

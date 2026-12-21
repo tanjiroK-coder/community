@@ -1268,21 +1268,30 @@ SECURITY_INSIGHTS_PATHS = (".github/security-insights.yml", "SECURITY-INSIGHTS.y
 def _fetch_security_insights(repo):
     """Fetch the repo's security-insights.yml if present.
 
-    Returns (content, sha, path) or None. A file is only considered valid if
-    it carries a `schema-version: 2.*` header — v1 files and files without a
-    schema-version header are skipped so an unrelated file sitting at the
-    same path isn't mutated.
+    Returns (result, unsupported). `result` is (content, sha, path) for the
+    first file carrying a `schema-version: 2.*` header, or None. `unsupported`
+    is the path of a file that declares some other schema-version, so the
+    caller can hand it to a maintainer instead of passing over it: those are
+    real contact rosters that still name the members being moved, and only
+    2.x carries the structured entries these surgical edits rely on. Files
+    with no schema-version header stay both unreported and unedited, so an
+    unrelated file sitting at the same path is neither mutated nor flagged.
     """
+    unsupported = None
     for path in SECURITY_INSIGHTS_PATHS:
         result = fetch_repo_file(repo, path)
         if result is None:
             continue
         content, sha, actual_path = result
         m = re.search(r"schema-version:\s*['\"]?(\d+)\.", content)
-        if m is None or int(m.group(1)) != 2:
+        if m is None:
             continue
-        return content, sha, actual_path
-    return None
+        if int(m.group(1)) != 2:
+            if unsupported is None:
+                unsupported = actual_path
+            continue
+        return (content, sha, actual_path), None
+    return None, unsupported
 
 
 def _is_structural(line):
@@ -1814,7 +1823,13 @@ def create_emeritus_prs(inactive_report, repo_warnings, cutoff):
         security_update = None  # (new_content, sha, path) if a commit is needed
         security_notes = []
         change_users = [user for user, _, _ in changes]
-        si_result = _fetch_security_insights(repo)
+        si_result, si_unsupported = _fetch_security_insights(repo)
+        if si_unsupported is not None and change_users:
+            security_notes.append(
+                f"> [!WARNING]\n> `{si_unsupported}` declares a schema-version "
+                "this automation does not edit, so it still lists the above "
+                "member(s). Please update the file manually."
+            )
         if si_result is not None and change_users:
             si_content, si_sha, si_path = si_result
             new_si, unresolved = _update_security_insights(si_content, change_users)
