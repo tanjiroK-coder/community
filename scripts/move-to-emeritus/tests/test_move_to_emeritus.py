@@ -1118,5 +1118,47 @@ class CreateEmeritusPrsSecurityInsightsTest(unittest.TestCase):
                 self.assertIn("without GitHub profile URLs", result["followup_body"])
 
 
+class _ReviewPage:
+    """Minimal stand-in for one page of a reviews response."""
+
+    def __init__(self, reviews, next_url=None):
+        self._body = json.dumps(reviews).encode("utf-8")
+        self.headers = {"Link": f'<{next_url}>; rel="next"' if next_url else ""}
+
+    def read(self):
+        return self._body
+
+
+class ReviewActivityTest(unittest.TestCase):
+    @mock.patch.object(emeritus, "request_with_retry")
+    def test_confirms_review_submitted_after_the_first_page(self, request):
+        reviews_url = (
+            "https://api.github.com/repos/open-telemetry/example"
+            "/pulls/7192/reviews"
+        )
+        stale = [
+            {"submitted_at": "2026-08-27T00:00:00Z", "user": {"login": "alice"}}
+            for _ in range(30)
+        ]
+        recent = [
+            {"submitted_at": "2026-12-16T00:00:00Z", "user": {"login": "alice"}}
+        ]
+        request.side_effect = [
+            _ReviewPage(stale, f"{reviews_url}?page=2"),
+            _ReviewPage(recent),
+        ]
+
+        self.assertEqual(
+            7192,
+            emeritus._verify_review_candidates(
+                "alice", [7192], "example", "2026-08-29"
+            ),
+        )
+        self.assertEqual(
+            [f"{reviews_url}?per_page=100", f"{reviews_url}?page=2"],
+            [call.args[1] for call in request.call_args_list],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

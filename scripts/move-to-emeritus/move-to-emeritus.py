@@ -354,12 +354,13 @@ def _verify_review_candidates(user, candidate_prs, repo, cutoff):
     """Verify candidate PRs via REST to confirm actual review dates.
 
     Returns the first PR number with a confirmed recent review, or None.
+    Reviews are returned oldest first and a page holds 30, so the list has to
+    be paginated: on a PR with more reviews than that the recent ones, which
+    are the only ones this check is looking for, sit on a later page.
     """
     for pr_number in candidate_prs:
         reviews_url = f"{REST_API}/repos/{ORG}/{repo}/pulls/{pr_number}/reviews"
-        rev_resp = request_with_retry("GET", reviews_url)
-        reviews = read_json(rev_resp)
-        for review in reviews:
+        for review in paginate_rest(reviews_url):
             submitted = review.get("submitted_at", "")[:10]
             reviewer = (review.get("user") or {}).get("login", "")
             if reviewer == user and submitted >= cutoff:
