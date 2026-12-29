@@ -95,7 +95,7 @@ For some repos, teams whose name contains certain keywords are skipped:
 
 1. **Fetches all teams** in the `open-telemetry` org matching the role keywords (`maintainer`, `approver`, `triager`).
 2. **Checks activity** for every member of each team across all repos assigned to that team, using the role-appropriate criteria above.
-3. **For each repo with inactive members**, fetches the repo's README, falling back to CONTRIBUTING when it contains the active role list, and attempts to:
+3. **For each repo with inactive members**, fetches the repo's README and CONTRIBUTING, and attempts, in every one of those files that lists the member in an active role, to:
    - Remove the member from their current role section (Maintainers, Approvers, or Triagers).
    - Add them to the `Emeritus` section.
 4. **If the repo has a `security-insights.yml`** (at `.github/security-insights.yml` or `SECURITY-INSIGHTS.yml`), also removes the member from any contact lists that reference them by `social:` URL. Only OSSF Security Insights 2.0.0 is supported; v1 files are skipped. If a matching entry can't be removed safely (unknown parent list or removal would empty a list), or contact entries lack GitHub profile URLs, the PR or follow-up issue includes a reminder to update the file manually.

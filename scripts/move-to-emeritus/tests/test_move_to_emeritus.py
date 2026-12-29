@@ -51,9 +51,9 @@ class EmeritusDocumentTest(unittest.TestCase):
         fetch_readme.return_value = readme
         fetch_repo_file.return_value = contributing
 
-        result = emeritus._find_membership_document("example", self.user_info)
+        result = emeritus._find_membership_documents("example", self.user_info)
 
-        self.assertEqual(contributing, result)
+        self.assertEqual([contributing], result)
         fetch_repo_file.assert_called_once_with("example", "CONTRIBUTING.md")
 
     @mock.patch.object(emeritus, "fetch_repo_file")
@@ -70,9 +70,9 @@ class EmeritusDocumentTest(unittest.TestCase):
         fetch_readme.return_value = None
         fetch_repo_file.return_value = contributing
 
-        result = emeritus._find_membership_document("example", self.user_info)
+        result = emeritus._find_membership_documents("example", self.user_info)
 
-        self.assertEqual(contributing, result)
+        self.assertEqual([contributing], result)
 
     @mock.patch.object(emeritus, "fetch_repo_file")
     @mock.patch.object(emeritus, "fetch_readme")
@@ -89,9 +89,9 @@ class EmeritusDocumentTest(unittest.TestCase):
         fetch_readme.return_value = readme
         fetch_repo_file.return_value = contributing
 
-        result = emeritus._find_membership_document("example", self.user_info)
+        result = emeritus._find_membership_documents("example", self.user_info)
 
-        self.assertEqual(contributing, result)
+        self.assertEqual([contributing], result)
 
     @mock.patch.object(emeritus, "fetch_repo_file")
     @mock.patch.object(emeritus, "fetch_readme")
@@ -105,11 +105,30 @@ class EmeritusDocumentTest(unittest.TestCase):
             "README.md",
         )
         fetch_readme.return_value = readme
+        fetch_repo_file.return_value = None
 
-        result = emeritus._find_membership_document("example", self.user_info)
+        result = emeritus._find_membership_documents("example", self.user_info)
 
-        self.assertEqual(readme, result)
-        fetch_repo_file.assert_not_called()
+        self.assertEqual([readme], result)
+
+    @mock.patch.object(emeritus, "fetch_repo_file")
+    @mock.patch.object(emeritus, "fetch_readme")
+    def test_returns_both_documents_listing_the_member(
+        self, fetch_readme, fetch_repo_file
+    ):
+        entry = "- [Alice Example](https://github.com/alice), Example Corp\n"
+        readme = (f"# Example\n\n## Maintainers\n\n{entry}", "readme-sha", "README.md")
+        contributing = (
+            f"# Contributing\n\n## Maintainers\n\n{entry}",
+            "contributing-sha",
+            "CONTRIBUTING.md",
+        )
+        fetch_readme.return_value = readme
+        fetch_repo_file.return_value = contributing
+
+        result = emeritus._find_membership_documents("example", self.user_info)
+
+        self.assertEqual([readme, contributing], result)
 
     def test_moves_active_member_and_preserves_display_name(self):
         document = (
@@ -830,13 +849,24 @@ class CreateEmeritusPrsSecurityInsightsTest(unittest.TestCase):
         security-insights.yml change,
       - a follow-up issue path still runs when neither file changes,
       - the `[!WARNING]` note for repos with contact entries missing
-        `social:` URLs reaches the PR / issue body.
+        `social:` URLs reaches the PR / issue body,
+      - every membership document listing the member is committed, not just
+        the first one.
     """
 
     README_WITH_ALICE_ACTIVE = (
         "# Example\n"
         "\n"
         "## Maintainers\n"
+        "\n"
+        "- [Alice Example](https://github.com/alice), Example Corp\n"
+    )
+    CONTRIBUTING_WITH_ALICE_ACTIVE = (
+        "# Contributing\n"
+        "\n"
+        "## Project Team\n"
+        "\n"
+        "### Maintainers\n"
         "\n"
         "- [Alice Example](https://github.com/alice), Example Corp\n"
     )
@@ -866,6 +896,7 @@ class CreateEmeritusPrsSecurityInsightsTest(unittest.TestCase):
 
     def _run_with_mocks(
         self, readme_tuple, security_tuple=None, existing_issue=False,
+        extra_documents=(),
     ):
         """Run create_emeritus_prs with fully mocked GitHub I/O.
 
@@ -916,7 +947,8 @@ class CreateEmeritusPrsSecurityInsightsTest(unittest.TestCase):
              mock.patch.object(emeritus, "_ensure_fork"), \
              mock.patch.object(emeritus, "_ensure_branch"), \
              mock.patch.object(emeritus, "request_with_retry", side_effect=fake_request), \
-             mock.patch.object(emeritus, "_find_membership_document", return_value=readme_tuple), \
+             mock.patch.object(emeritus, "_find_membership_documents",
+                               return_value=[readme_tuple, *extra_documents]), \
              mock.patch.object(emeritus, "_fetch_security_insights", side_effect=fake_fetch_security_insights), \
              mock.patch.object(emeritus, "_update_file", side_effect=fake_update_file), \
              mock.patch("builtins.print"):
@@ -967,6 +999,34 @@ class CreateEmeritusPrsSecurityInsightsTest(unittest.TestCase):
         self.assertIn(".github/security-insights.yml", paths)
         # PR body mentions security-insights as additional context.
         self.assertIn("security-insights.yml", result["pr_body"])
+
+    def test_pr_commits_every_document_listing_the_member(self):
+        """Alice is listed as an active Maintainer in both README.md and
+        CONTRIBUTING.md (as open-telemetry/otel-arrow does today). Both
+        files should be committed, and neither should still name her.
+        """
+        result = self._run_with_mocks(
+            readme_tuple=(self.README_WITH_ALICE_ACTIVE, "readme-sha", "README.md"),
+            extra_documents=[(
+                self.CONTRIBUTING_WITH_ALICE_ACTIVE,
+                "contributing-sha",
+                "CONTRIBUTING.md",
+            )],
+        )
+
+        written = {path: content for path, content, _ in result["update_file"]}
+        self.assertEqual({"README.md", "CONTRIBUTING.md"}, set(written))
+        for path, content in written.items():
+            self.assertFalse(
+                emeritus._section_has_member(content, "Maintainers", "alice"),
+                f"{path} still lists alice as a Maintainer",
+            )
+            self.assertTrue(
+                emeritus._section_has_member(content, "Emeritus", "alice"),
+                f"{path} does not list alice as Emeritus",
+            )
+        # The member is reported once, not once per document.
+        self.assertEqual(1, result["pr_body"].count("- @alice "))
 
     def test_followup_issue_preserves_existing_path_when_no_files_change(self):
         """Alice is already Emeritus in README and the repo has no

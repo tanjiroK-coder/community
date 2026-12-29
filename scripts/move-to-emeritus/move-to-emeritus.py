@@ -890,22 +890,30 @@ def _has_emeritus_member(document, user_info):
     )
 
 
-def _find_membership_document(repo, user_info):
-    """Return the README or CONTRIBUTING file that holds active role entries."""
-    readme = fetch_readme(repo)
-    if readme and _has_active_member(readme[0], user_info):
-        return readme
+def _find_membership_documents(repo, user_info):
+    """Return every README/CONTRIBUTING file that holds active role entries.
 
+    A repo can keep the same roster in both files, so both are returned when
+    both list a target user in an active role. Editing only the first leaves
+    the other naming the member as a current maintainer/approver/triager.
+    """
+    readme = fetch_readme(repo)
     contributing = fetch_repo_file(repo, "CONTRIBUTING.md")
-    if contributing and _has_active_member(contributing[0], user_info):
-        return contributing
+
+    documents = [
+        document
+        for document in (readme, contributing)
+        if document and _has_active_member(document[0], user_info)
+    ]
+    if documents:
+        return documents
 
     # Keep the follow-up issue path after an active entry moves to Emeritus.
-    if readme and _has_emeritus_member(readme[0], user_info):
-        return readme
-    if contributing and _has_emeritus_member(contributing[0], user_info):
-        return contributing
-    return readme or contributing
+    for document in (readme, contributing):
+        if document and _has_emeritus_member(document[0], user_info):
+            return [document]
+    fallback = readme or contributing
+    return [fallback] if fallback else []
 
 
 def _add_to_emeritus(readme, emeritus_title, member_entry, header_level=3):
@@ -1794,20 +1802,32 @@ def create_emeritus_prs(inactive_report, repo_warnings, cutoff):
                 if role_priority.get(role_label, -1) > role_priority.get(user_info[user]["role"], -1):
                     user_info[user]["role"] = role_label
 
-        result = _find_membership_document(repo, user_info)
-        if result is None:
+        documents = _find_membership_documents(repo, user_info)
+        if not documents:
             print(f"  Could not fetch README or CONTRIBUTING for {ORG}/{repo}, skipping.")
             continue
 
-        document, file_sha, file_path = result
-        original_document = document
-        document, changes, missing_users = _apply_emeritus_changes(
-            document, user_info
-        )
-        for user in missing_users:
+        document_updates = []  # (new_content, sha, path) per changed file
+        changed_users = {}
+        missing_paths = {}
+        for document, file_sha, file_path in documents:
+            updated, doc_changes, missing_users = _apply_emeritus_changes(
+                document, user_info
+            )
+            for change in doc_changes:
+                changed_users[change[0]] = change
+            for user in missing_users:
+                missing_paths.setdefault(user, []).append(file_path)
+            if updated != document:
+                document_updates.append((updated, file_sha, file_path))
+
+        changes = [changed_users[user] for user in sorted(changed_users)]
+        for user, paths in sorted(missing_paths.items()):
+            if user in changed_users:
+                continue
             print(
                 f"  Could not find @{user} in an active role in "
-                f"{file_path}, skipping."
+                f"{', '.join(paths)}, skipping."
             )
 
         # Also apply removals to security-insights.yml if the repo has one.
@@ -1840,8 +1860,9 @@ def create_emeritus_prs(inactive_report, repo_warnings, cutoff):
                     "inactive members remain."
                 )
 
-        if document == original_document and security_update is None:
-            print(f"  No {file_path} changes needed.")
+        if not document_updates and security_update is None:
+            paths = ", ".join(path for _, _, path in documents)
+            print(f"  No {paths} changes needed.")
             if changes:
                 try:
                     issue_url = _create_followup_issue(
@@ -1867,7 +1888,7 @@ def create_emeritus_prs(inactive_report, repo_warnings, cutoff):
                 print(f"  [WARN] Could not sync fork with upstream: HTTP {e.code}", flush=True)
             _ensure_branch(fork_owner, repo, BRANCH_NAME, base_sha)
 
-            if document != original_document:
+            for document, file_sha, file_path in document_updates:
                 _update_file(
                     fork_owner, repo, file_path, document, file_sha, BRANCH_NAME,
                     "chore: Move inactive members to emeritus",
